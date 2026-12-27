@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>для тебя:</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #12040a;
+      font-family: Arial, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #f5eef2;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .title {
+      position: fixed;
+      top: 10%;
+      left: 0;
+      right: 0;
+      text-align: center;
+      font-size: clamp(26px, 6vw, 42px);
+      font-weight: 400;
+      letter-spacing: 0.04em;
+      color: rgba(245, 238, 242, 0.94);
+      text-shadow: 0 0 18px rgba(235, 60, 100, 0.45);
+      pointer-events: none;
+      user-select: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="title">для тебя:</div>
+  <canvas id="scene"></canvas>
+
+  <script>
+    if (window.Telegram && window.Telegram.WebApp) {
+      window.Telegram.WebApp.ready();
+      window.Telegram.WebApp.expand();
+    }
+
+    const canvas = document.getElementById("scene");
+    const ctx = canvas.getContext("2d");
+
+    const WORD = "ДЛЯТЕБЯ";
+    const CHARS = " .:-=+*#%@";
+    const LAYERS = [
+      { count: 5, scale: 0.36 },
+      { count: 6, scale: 0.56 },
+      { count: 7, scale: 0.78 },
+      { count: 8, scale: 1.00 },
+    ];
+
+    let w = 0;
+    let h = 0;
+    let dpr = 1;
+    let dust = [];
+    let particles = [];
+    let spawnedDissolve = false;
+    let lastCycle = -1;
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      w = window.innerWidth;
+      h = window.innerHeight;
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function initDust() {
+      dust = Array.from({ length: 32 }, () => ({
+        x: Math.random() * window.innerWidth,
+        y: Math.random() * window.innerHeight,
+        r: 2 + Math.random() * 5,
+        vx: -8 + Math.random() * 16,
+        vy: -14 + Math.random() * 10,
+        a: 0.08 + Math.random() * 0.16,
+      }));
+    }
+
+    function ease(x) {
+      x = Math.max(0, Math.min(1, x));
+      return x * x * (3 - 2 * x);
+    }
+
+    function rotY(v, a) {
+      const c = Math.cos(a), s = Math.sin(a);
+      return [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c];
+    }
+
+    function rotX(v, a) {
+      const c = Math.cos(a), s = Math.sin(a);
+      return [v[0], v[1] * c - v[2] * s, v[1] * s + v[2] * c];
+    }
+
+    function normalize(v) {
+      const n = Math.hypot(v[0], v[1], v[2]) || 1;
+      return [v[0] / n, v[1] / n, v[2] / n];
+    }
+
+    function dot(a, b) {
+      return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    }
+
+    function petalPoint(layerIdx, i, u, v, bloom) {
+      const { count, scale } = LAYERS[layerIdx];
+      const phi = (2 * Math.PI * i) / count + layerIdx * 0.38;
+      const tilt = 0.08 + (0.34 - 0.08) * (layerIdx / Math.max(1, LAYERS.length - 1)) + 0.24 * ease(bloom);
+      const curl = 0.30 * Math.sin(u * Math.PI) * (0.4 + 0.6 * layerIdx / LAYERS.length);
+      const angle = tilt + curl * u * u;
+
+      const length = (0.34 + 1.28 * ease(bloom)) * scale * Math.pow(Math.sin(Math.PI * u), 0.75);
+      const width = (v - 0.5) * (0.85 * Math.sin(Math.PI * u) + 0.15) * (0.55 + 0.45 * bloom);
+
+      const px = Math.cos(angle) * length;
+      const py = Math.sin(angle) * length - 0.22 * (1 - bloom);
+      const pz = width;
+
+      const cp = Math.cos(phi), sp = Math.sin(phi);
+      const x = px * cp - pz * sp;
+      const z = px * sp + pz * cp;
+      const y = py - 0.22 * (u * u) * (1 - layerIdx / LAYERS.length);
+
+      const p = [x, y, z];
+      const normal = normalize([x * 0.7 + cp * 0.4, y + 0.45, z * 0.7 + sp * 0.4]);
+      return { p, normal };
+    }
+
+    function shade(normal) {
+      const light = normalize([-0.45, -0.7, 0.55]);
+      const diffuse = Math.max(0, dot(normal, light));
+      const rim = Math.pow(1 - Math.abs(normal[1]), 2) * 0.35;
+      return 0.12 + 0.78 * diffuse + rim;
+    }
+
+    function roseColor(intensity, isCore) {
+      const k = Math.max(0, Math.min(1.25, intensity));
+      if (isCore) {
+        return [
+          Math.min(255, Math.floor(245 * k)),
+          Math.min(255, Math.floor(195 * k)),
+          Math.min(255, Math.floor(90 * k)),
+        ];
+      }
+      return [
+        Math.min(255, Math.floor(220 * k)),
+        Math.min(255, Math.floor(28 * k + Math.max(0, k - 0.85) * 140)),
+        Math.min(255, Math.floor(62 * k + Math.max(0, k - 0.9) * 130)),
+      ];
+    }
+
+    function drawBackground() {
+      const grad = ctx.createRadialGradient(w * 0.5, h * 0.48, 20, w * 0.5, h * 0.48, Math.max(w, h) * 0.65);
+      grad.addColorStop(0, "#2f0b18");
+      grad.addColorStop(0.55, "#19060e");
+      grad.addColorStop(1, "#0d0207");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    let lastTime = performance.now();
+    const startTime = lastTime;
+
+    function frame(now) {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
+      const elapsed = (now - startTime) / 1000;
+      const t = elapsed % 15.0;
+      if (t < lastCycle) {
+        particles = [];
+        spawnedDissolve = false;
+      }
+      lastCycle = t;
+
+      drawBackground();
+
+      // Dust bokeh
+      for (const d of dust) {
+        d.x = (d.x + d.vx * dt + w) % w;
+        d.y = (d.y + d.vy * dt + h) % h;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(220, 65, 105, ${d.a})`;
+        ctx.fill();
+      }
+
+      const cellW = Math.max(9, Math.floor(Math.min(w, h) / 68));
+      const cellH = Math.max(11, Math.floor(cellW * 1.18));
+      const cols = Math.floor(w / cellW);
+      const rows = Math.floor(h / cellH);
+      const fov = Math.min(w, h) * 0.62;
+
+      ctx.font = `bold ${cellH}px Consolas, "Courier New", monospace`;
+      ctx.textBaseline = "top";
+
+      const bloom = ease((t - 0.7) / 4.3);
+      const yaw = t * 0.45;
+
+      if (t < 10.6) {
+        const zbuf = Array.from({ length: rows }, () => new Float32Array(cols).fill(Infinity));
+        const cells = [];
+
+        for (let layerIdx = 0; layerIdx < LAYERS.length; layerIdx++) {
+          const { count } = LAYERS[layerIdx];
+          for (let i = 0; i < count; i++) {
+            for (let ui = 0; ui < 16; ui++) {
+              const u = ui / 15;
+              for (let vi = 0; vi < 13; vi++) {
+                const v = vi / 12;
+                const { p, normal } = petalPoint(layerIdx, i, u, v, bloom);
+                const pr = rotX(rotY(p, yaw), 0.52);
+                const nr = rotX(rotY(normal, yaw), 0.52);
+
+                const z = pr[2] + 3.6;
+                if (z <= 0.4) continue;
+                const sx = w * 0.5 + (pr[0] * fov) / z;
+                const sy = h * 0.52 + (pr[1] * fov) / z;
+
+                const gx = Math.floor(sx / cellW);
+                const gy = Math.floor(sy / cellH);
+                if (gx >= 0 && gx < cols && gy >= 0 && gy < rows && z < zbuf[gy][gx]) {
+                  zbuf[gy][gx] = z;
+                  const lum = shade(nr);
+                  const ch = lum > 0.35
+                    ? WORD[(gx + gy + 3) % WORD.length]
+                    : CHARS[Math.min(CHARS.length - 1, Math.floor(lum * CHARS.length))];
+                  const isCore = layerIdx === 0 && u < 0.36 && lum > 0.5;
+                  const col = roseColor(lum, isCore);
+                  cells.push({ x: gx * cellW, y: gy * cellH, ch, col });
+                }
+              }
+            }
+          }
+        }
+
+        // Soft glow
+        ctx.save();
+        for (let i = 0; i < cells.length; i += 4) {
+          const c = cells[i];
+          ctx.fillStyle = `rgba(${c.col[0]}, ${c.col[1]}, ${c.col[2]}, 0.06)`;
+          ctx.beginPath();
+          ctx.arc(c.x + cellW * 0.5, c.y + cellH * 0.5, cellW * 1.9, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+
+        for (const c of cells) {
+          ctx.fillStyle = `rgb(${c.col[0]}, ${c.col[1]}, ${c.col[2]})`;
+          ctx.fillText(c.ch, c.x, c.y);
+        }
+
+        if (t > 10.2 && !spawnedDissolve) {
+          spawnedDissolve = true;
+          for (let i = 0; i < cells.length; i += 2) {
+            const c = cells[i];
+            const angle = Math.random() * Math.PI * 2;
+            const speed = 22 + Math.random() * 88;
+            particles.push({
+              x: c.x,
+              y: c.y,
+              vx: Math.cos(angle) * speed,
+              vy: Math.sin(angle) * speed - (10 + Math.random() * 35),
+              phase: Math.random() * Math.PI * 2,
+              col: c.col,
+              ch: c.ch,
+              life: 1.0,
+            });
+          }
+        }
+      } else {
+        const fade = Math.max(0, 1 - (t - 10.6) / 3.4);
+        for (const p of particles) {
+          p.vx *= 0.985;
+          p.vy *= 0.985;
+          p.x += p.vx * dt;
+          p.y += (p.vy + Math.sin(t * 3 + p.phase) * 18) * dt;
+          p.life = Math.max(0, p.life - dt * 0.32);
+          const alpha = fade * p.life;
+          if (alpha > 0.03) {
+            ctx.fillStyle = `rgba(${p.col[0]}, ${p.col[1]}, ${p.col[2]}, ${alpha})`;
+            ctx.fillText(p.ch, p.x, p.y);
+          }
+        }
+      }
+
+      requestAnimationFrame(frame);
+    }
+
+    window.addEventListener("resize", resize);
+    resize();
+    initDust();
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
